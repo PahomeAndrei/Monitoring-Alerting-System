@@ -1,0 +1,126 @@
+# docker-compose.linux.yml
+# Această configurație este optimizată pentru a rula stack-ul de monitorizare
+# pe un sistem de operare Linux, asigurând colectarea precisă a metricilor.
+version: '3.8' # Se recomandă o versiune recentă de Docker Compose
+
+services:
+  # Serviciul Prometheus: serverul central de monitorizare a metricilor
+  prometheus:
+    image: prom/prometheus:latest # Folosim ultima versiune stabilă a Prometheus
+    container_name: prometheus
+    ports:
+      - "9090:9090" # Mapează portul 9090 al containerului la portul 9090 al gazdei pentru UI
+    volumes:
+      # Montează fișierul de configurare al Prometheus. ./prometheus.yml este un symlink creat de start.sh
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # Montează un volum persistent pentru stocarea datelor Prometheus
+      - prometheus_data:/prometheus
+    command: # Comandă pentru a porni Prometheus cu configurația noastră
+      - '--config.file=/etc/prometheus/prometheus.yml' # Specifică fișierul de configurare
+      - '--storage.tsdb.path=/prometheus' # Specifică calea pentru stocarea datelor time-series
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+    restart: unless-stopped # Asigură că Prometheus repornește automat, cu excepția opririi manuale
+    networks:
+      - monitoring # Asigură că Prometheus este în rețeaua noastră de monitorizare
+    depends_on:
+      - cadvisor # Prometheus depinde de cAdvisor pentru metricile containerelor
+      - node-exporter # Prometheus depinde de Node Exporter pentru metricile sistemului gazdă
+
+  # Serviciul Grafana: platformă de vizualizare și dashboard-uri
+  grafana:
+    image: grafana/grafana:latest # Folosim ultima versiune stabilă a Grafana
+    container_name: grafana
+    ports:
+      - "3000:3000" # Mapează portul 3000 al containerului la portul 3000 al gazdei pentru UI
+    volumes:
+      # Montează un volum persistent pentru datele Grafana (ex: configurări, sesiuni, baze de date interne)
+      - grafana_data:/var/lib/grafana
+      # Montează fișierul de configurare Grafana. ./grafana.yml este un symlink creat de start.sh
+      - ./grafana.yml:/etc/grafana/grafana.ini:ro
+      # Montează directoarele de provisioning pentru sursele de date (datasources)
+      - ./config/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      # Montează directoarele de provisioning pentru dashboard-uri
+      - ./config/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+    dns: # Configurări DNS pentru rezolvarea numelor în interiorul containerului Grafana
+      - 8.8.8.8
+      - 8.8.4.4
+    environment: # Variabile de mediu pentru configurarea Grafana
+      - GF_SECURITY_ADMIN_USER=admin # Numele de utilizator pentru admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin # Parola pentru admin
+      - GF_AUTH_ANONYMOUS_ENABLED=true # Permite acces anonim
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin # Rolul pentru utilizatorii anonimi (Admin)
+      - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/etc/grafana/provisioning/dashboards/json/docker-monitoring.json # Dashboard-ul implicit la pornire
+      - GF_LOG_LEVEL=debug # Nivelul de logare (util pentru depanare)
+      - GF_PATHS_DATA=/var/lib/grafana # Calea pentru date
+      - GF_PATHS_PLUGINS=/var/lib/grafana/plugins # Calea pentru plugin-uri
+      - GF_INSTALL_PLUGINS=grafana-pyroscope-app,grafana-lokiexplore-app # Instalează plugin-uri specifice
+      - GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=grafana-pyroscope-app,grafana-lokiexplore-app # Permite plugin-uri nesemnate
+      # Configurări SMTP pentru trimiterea alertelor prin email
+      - GF_SMTP_ENABLED=true
+      - GF_SMTP_HOST=smtp.gmail.com:587
+      - GF_SMTP_USER=pahomeandrei27@gmail.com
+      - GF_SMTP_PASSWORD=oatx igck qssy ygrg # ATENȚIE: Această parolă este expusă aici.
+      - GF_SMTP_FROM_ADDRESS=pahomeandrei27@gmail.com
+    restart: unless-stopped
+    networks:
+      - monitoring # Asigură că Grafana este în rețeaua noastră de monitorizare
+    depends_on:
+      - prometheus # Grafana depinde de Prometheus pentru a prelua date
+
+  # Serviciul cAdvisor: colectează metrici de la containerele Docker
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:latest # Imaginea oficială Google cAdvisor
+    container_name: cadvisor
+    ports:
+      - "8080:8080" # Portul pentru interfața web și metricile cAdvisor
+    volumes:
+      # Aceste montări sunt esențiale pentru ca cAdvisor să poată accesa
+      # informații despre containerele Docker și cgroups (control groups) pe Linux.
+      # Ele permit cAdvisor să "vadă" sistemul gazdă și detaliile containerelor.
+      - /:/rootfs:ro # Acces la sistemul de fișiere rădăcină al gazdei (read-only)
+      - /var/run:/var/run:rw # Acces la socket-ul Docker și alte fișiere de rulare (read-write)
+      - /sys:/sys:ro # Acces la informațiile despre sistem (read-only)
+      - /var/lib/docker/:/var/lib/docker:ro # Acces la datele Docker (read-only)
+      - /dev/disk:/dev/disk:ro # Pentru metrici detaliate despre discuri (read-only)
+      - /var/run/docker.sock:/var/run/docker.sock:ro # Montarea socket-ului Docker pentru comunicare
+    privileged: true # cAdvisor necesită privilegii sporite pentru a accesa anumite date de sistem pe Linux
+    restart: unless-stopped
+    networks:
+      - monitoring # Asigură că cAdvisor este în rețeaua noastră de monitorizare
+
+  # Serviciul Node Exporter: colectează metrici de la sistemul de operare gazdă (Linux)
+  node-exporter:
+    image: prom/node-exporter:v1.6.1 # Folosim versiunea specifică v1.6.1 a Node Exporter
+    container_name: node-exporter
+    # Argumente de comandă pentru Node Exporter pentru a controla ce metrici colectează
+    command:
+      # Exclude anumite puncte de montare pentru a evita duplicarea sau erorile pe Linux
+      - '--collector.filesystem.ignored-mount-points=^/(sys|proc|dev|host|etc)($$|/)'
+      - '--web.disable-exporter-metrics' # Dezactivează metricile interne ale exporterului
+      - '--path.procfs=/host/proc' # Specifică calea pentru procfs
+      - '--path.sysfs=/host/sys'   # Specifică calea pentru sysfs
+      - '--path.rootfs=/rootfs'   # Specifică calea pentru rootfs
+      - '--no-collector.nfsd'     # Dezactivează colectorul nfsd
+      - '--no-collector.systemd'  # Dezactivează colectorul systemd
+      - '--collector.processes'   # Activează colectorul de procese
+    ports:
+      - "9100:9100" # Portul pe care Node Exporter expune metricile
+    volumes:
+      # Aceste montări sunt esențiale pentru ca Node Exporter să poată accesa
+      # informații despre sistemul de operare gazdă (Linux), precum CPU, memorie, discuri.
+      - /proc:/host/proc:ro # Acces la informațiile despre procese
+      - /sys:/host/sys:ro   # Acces la informațiile despre sistem
+      - /:/rootfs:ro # Acces la sistemul de fișiere rădăcină al gazdei
+    network_mode: host # Crucial! Rulează Node Exporter direct pe rețeaua gazdă pentru a colecta metrici precise
+    restart: unless-stopped
+
+# Volume persistente pentru datele Prometheus și Grafana
+volumes:
+  prometheus_data:
+  grafana_data:
+
+# Definirea rețelei Docker interne pentru comunicarea serviciilor
+networks:
+  monitoring:
+    driver: bridge

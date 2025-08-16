@@ -1,0 +1,10 @@
+# config/grafana/provisioning/alerting/contactpoints.yml
+contactPoints:
+  - name: email-alerts
+    orgId: 1
+    receivers:
+      - uid: email-alerts
+        type: email
+        settings:
+          addresses: "pahomeandrei27@gmail.com"
+          subject: "🚨 GRAFANA ALERT: {{ .GroupLabels.alertname }}"
